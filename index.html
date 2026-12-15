@@ -1,0 +1,490 @@
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>Peta Administrasi Kota Cirebon</title>
+
+<!-- Leaflet -->
+<link rel="stylesheet"
+href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+
+<style>
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    font-family: Arial, sans-serif;
+    background: #f1f5f9;
+}
+
+header {
+    background: #17456b;
+    color: white;
+    text-align: center;
+    padding: 22px 10px;
+}
+
+header h2 {
+    margin: 0 0 8px;
+}
+
+header p {
+    margin: 0;
+    font-size: 14px;
+}
+
+.panel {
+    background: white;
+    padding: 12px;
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+select, button {
+    padding: 10px;
+    border: 1px solid #ccc;
+    border-radius: 5px;
+    font-size: 14px;
+}
+
+button {
+    background: #17456b;
+    color: white;
+    cursor: pointer;
+}
+
+button:hover {
+    background: #2674a5;
+}
+
+#map {
+    height: 75vh;
+    min-height: 450px;
+    width: 100%;
+}
+
+#status {
+    background: #fff;
+    padding: 12px;
+    font-size: 13px;
+    color: #333;
+}
+
+.legend {
+    background: white;
+    padding: 12px;
+    border-radius: 6px;
+    line-height: 22px;
+    box-shadow: 0 1px 5px #999;
+}
+
+.legend i {
+    width: 14px;
+    height: 14px;
+    float: left;
+    margin: 4px 7px 0 0;
+}
+
+footer {
+    padding: 15px;
+    text-align: center;
+    font-size: 12px;
+    color: #555;
+    background: white;
+}
+
+.leaflet-tooltip {
+    font-weight: bold;
+    font-size: 11px;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+    <h2>PETA ADMINISTRASI KOTA CIREBON</h2>
+    <p>Provinsi Jawa Barat - Indonesia</p>
+</header>
+
+<div class="panel">
+
+    <select id="cariKecamatan">
+        <option value="">Pilih Kecamatan</option>
+    </select>
+
+    <button onclick="resetPeta()">
+        Tampilkan Semua
+    </button>
+
+</div>
+
+<div id="status">
+    Sedang memuat data administrasi Kota Cirebon...
+</div>
+
+<div id="map"></div>
+
+<footer>
+    Peta Administrasi Kota Cirebon |
+    Data batas wilayah: wilayah-id |
+    Peta dasar: OpenStreetMap
+</footer>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+
+// =====================================
+// 1. MEMBUAT PETA
+// =====================================
+
+const map = L.map('map').setView(
+    [-6.7063, 108.5570], 12
+);
+
+L.tileLayer(
+    'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    {
+        attribution: '&copy; OpenStreetMap'
+    }
+).addTo(map);
+
+
+// =====================================
+// 2. KONFIGURASI DATA
+// =====================================
+
+// Kode Kota Cirebon: 32.74
+// Kode administrasi Kemendagri: 3274
+
+const API =
+'https://wilayah-id-api.dhanypedia.com/api/v1';
+
+const DISTRICT_URL =
+API + '/boundaries/districts?regency_code=3274&geometry=true';
+
+let batasLayer = null;
+let daftarKecamatan = [];
+
+const colors = [
+    '#e76f51',
+    '#2a9d8f',
+    '#e9c46a',
+    '#457b9d',
+    '#b56576'
+];
+
+
+// =====================================
+// 3. MEMBACA NAMA KECAMATAN
+// =====================================
+
+function getNama(properties) {
+
+    const keys = [
+        'name',
+        'nama',
+        'NAMOBJ',
+        'WADMKC',
+        'kecamatan',
+        'KECAMATAN',
+        'district_name',
+        'nama_kecamatan'
+    ];
+
+    for (const key of keys) {
+        if (properties[key]) {
+            return properties[key];
+        }
+    }
+
+    return 'Kecamatan tidak diketahui';
+}
+
+
+// =====================================
+// 4. MENGAMBIL GEOJSON
+// =====================================
+
+async function muatData() {
+
+    const status = document.getElementById('status');
+
+    try {
+
+        status.innerHTML = 'Menghubungkan ke server GeoJSON...';
+
+        const response = await fetch(DISTRICT_URL);
+
+        if (!response.ok) {
+            throw new Error(
+                'Server mengembalikan HTTP ' + response.status
+            );
+        }
+
+        const result = await response.json();
+
+        // Menyesuaikan format respons API
+        const geojson =
+            result.data?.type === 'FeatureCollection'
+                ? result.data
+                : result.type === 'FeatureCollection'
+                    ? result
+                    : result.data?.geojson
+                        ? result.data.geojson
+                        : null;
+
+        if (!geojson || !geojson.features) {
+            throw new Error(
+                'Format GeoJSON tidak ditemukan. Periksa respons API.'
+            );
+        }
+
+        // Filter khusus Kota Cirebon
+        // berdasarkan kode wilayah atau nama induk.
+        const features = geojson.features.filter(feature => {
+
+            const p = feature.properties || {};
+
+            const kode = String(
+                p.regency_code ||
+                p.parent_code ||
+                p.kode_kabupaten ||
+                p.parent_id ||
+                ''
+            );
+
+            const namaInduk = String(
+                p.regency_name ||
+                p.parent_name ||
+                p.nama_kabupaten ||
+                ''
+            ).toLowerCase();
+
+            return kode === '3274' ||
+                   namaInduk.includes('cirebon');
+        });
+
+        // Jika API sudah melakukan filter di server
+        const hasil = features.length > 0
+            ? features
+            : geojson.features;
+
+        tampilkanPeta({
+            type: 'FeatureCollection',
+            features: hasil
+        });
+
+    } catch (error) {
+
+        console.error(error);
+
+        status.innerHTML =
+            '<b>Gagal memuat data!</b><br>' +
+            error.message +
+            '<br><br>Periksa koneksi internet, alamat API, ' +
+            'dan format data GeoJSON.';
+
+    }
+}
+
+
+// =====================================
+// 5. MENAMPILKAN BATAS KECAMATAN
+// =====================================
+
+function tampilkanPeta(data) {
+
+    const status = document.getElementById('status');
+
+    if (!data.features.length) {
+        throw new Error('Tidak ada data kecamatan.');
+    }
+
+    daftarKecamatan = data.features.map(
+        f => getNama(f.properties || {})
+    );
+
+    daftarKecamatan = [...new Set(daftarKecamatan)].sort();
+
+    const select = document.getElementById('cariKecamatan');
+
+    select.innerHTML =
+        '<option value="">Pilih Kecamatan</option>';
+
+    daftarKecamatan.forEach(nama => {
+
+        const option = document.createElement('option');
+
+        option.value = nama;
+        option.textContent = nama;
+
+        select.appendChild(option);
+
+    });
+
+    batasLayer = L.geoJSON(data, {
+
+        style: function(feature) {
+
+            const nama = getNama(feature.properties || {});
+
+            const index = daftarKecamatan.indexOf(nama);
+
+            return {
+                color: '#222',
+                weight: 2,
+                fillColor: colors[index % colors.length],
+                fillOpacity: 0.55
+            };
+
+        },
+
+        onEachFeature: function(feature, layer) {
+
+            const nama = getNama(feature.properties || {});
+
+            layer.bindPopup(
+                '<b>Kecamatan ' + nama + '</b><br>' +
+                'Kota Cirebon<br>' +
+                'Provinsi Jawa Barat'
+            );
+
+            layer.bindTooltip(nama, {
+                permanent: true,
+                direction: 'center'
+            });
+
+            layer.on('mouseover', function() {
+
+                layer.setStyle({
+                    weight: 4,
+                    color: '#000',
+                    fillOpacity: 0.85
+                });
+
+            });
+
+            layer.on('mouseout', function() {
+
+                batasLayer.resetStyle(layer);
+
+            });
+
+        }
+
+    }).addTo(map);
+
+    map.fitBounds(batasLayer.getBounds());
+
+    status.innerHTML =
+        '<b>Data berhasil ditampilkan!</b> Jumlah fitur: ' +
+        data.features.length;
+
+}
+
+
+// =====================================
+// 6. PENCARIAN KECAMATAN
+// =====================================
+
+document.getElementById('cariKecamatan')
+.addEventListener('change', function() {
+
+    const nama = this.value;
+
+    if (!nama || !batasLayer) return;
+
+    batasLayer.eachLayer(function(layer) {
+
+        const namaLayer = getNama(
+            layer.feature.properties || {}
+        );
+
+        if (namaLayer === nama) {
+
+            map.fitBounds(layer.getBounds());
+
+            layer.openPopup();
+
+            layer.setStyle({
+                color: 'red',
+                weight: 4,
+                fillOpacity: 0.9
+            });
+
+        } else {
+
+            batasLayer.resetStyle(layer);
+
+        }
+
+    });
+
+});
+
+
+// =====================================
+// 7. RESET PETA
+// =====================================
+
+function resetPeta() {
+
+    if (!batasLayer) return;
+
+    document.getElementById('cariKecamatan').value = '';
+
+    batasLayer.resetStyle();
+
+    map.fitBounds(batasLayer.getBounds());
+
+}
+
+
+// =====================================
+// 8. LEGENDA PETA
+// =====================================
+
+const legend = L.control({
+    position: 'bottomright'
+});
+
+legend.onAdd = function() {
+
+    const div = L.DomUtil.create('div', 'legend');
+
+    div.innerHTML = '<b>Legenda Peta</b><br>';
+
+    colors.forEach(color => {
+
+        div.innerHTML +=
+            '<i style="background:' + color +
+            ';border:1px solid #555"></i>' +
+            'Wilayah Kecamatan<br>';
+
+    });
+
+    return div;
+
+};
+
+legend.addTo(map);
+
+
+// =====================================
+// 9. JALANKAN PROGRAM
+// =====================================
+
+muatData();
+
+</script>
+
+</body>
+</html>
